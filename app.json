@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "MedicalTermsApp",
+    "name": "Medical Term Listener",
     "slug": "MedicalTermsApp",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -13,7 +13,10 @@
       "backgroundColor": "#ffffff"
     },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "This app needs access to your microphone to listen for and identify medical terms in speech."
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -21,10 +24,21 @@
         "backgroundColor": "#ffffff"
       },
       "edgeToEdgeEnabled": true,
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "RECORD_AUDIO"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      [
+        "expo-av",
+        {
+          "microphonePermission": "This app needs access to your microphone to listen for and identify medical terms in speech."
+        }
+      ]
+    ]
   }
 }
