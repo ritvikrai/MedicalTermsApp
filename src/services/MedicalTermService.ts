@@ -52,6 +52,9 @@ class MedicalTermService {
         return { terms: [] };
       }
 
+      // Remove markdown block if present
+      content = content.replace(/```json\n?/g, '').replace(/```/g, '').trim();
+
       // Parse the JSON response
       const parsed: MedicalTermDetectionResponse = JSON.parse(content);
       
