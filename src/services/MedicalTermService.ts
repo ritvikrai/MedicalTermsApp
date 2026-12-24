@@ -1,11 +1,71 @@
 import { API_CONFIG, MEDICAL_TERM_SYSTEM_PROMPT } from '../config';
 import { MedicalTermDetectionResponse } from '../types';
 
+interface DetectedTerm {
+  term: string;
+  explanation: string;
+}
+
+/**
+ * GPT sometimes wraps JSON in markdown fences even when asked not to.
+ * Strip those fences before parsing so detection still succeeds.
+ */
+export function stripMarkdownFences(content: string): string {
+  return content
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+}
+
+function isDetectedTerm(value: unknown): value is DetectedTerm {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.term === 'string' &&
+    candidate.term.trim().length > 0 &&
+    typeof candidate.explanation === 'string' &&
+    candidate.explanation.trim().length > 0
+  );
+}
+
+/**
+ * Parse and validate a GPT detection payload.
+ * Returns null when the payload is not usable JSON with a terms array.
+ */
+export function parseMedicalTermResponse(
+  content: string
+): MedicalTermDetectionResponse | null {
+  try {
+    const parsed: unknown = JSON.parse(stripMarkdownFences(content));
+    if (!parsed || typeof parsed !== 'object') {
+      return null;
+    }
+
+    const terms = (parsed as { terms?: unknown }).terms;
+    if (!Array.isArray(terms)) {
+      return null;
+    }
+
+    return {
+      terms: terms.filter(isDetectedTerm).map((term) => ({
+        term: term.term.trim(),
+        explanation: term.explanation.trim(),
+      })),
+    };
+  } catch {
+    return null;
+  }
+}
+
 class MedicalTermService {
   private processedTerms: Set<string> = new Set();
 
   /**
-   * Detect medical terms in transcribed text using GPT
+   * Detect medical terms in transcribed text using GPT.
+   * Previously shown terms are filtered out for the current session.
    */
   async detectMedicalTerms(
     transcription: string
@@ -19,7 +79,7 @@ class MedicalTermService {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${API_CONFIG.OPENAI_API_KEY}`,
+          Authorization: `Bearer ${API_CONFIG.OPENAI_API_KEY}`,
         },
         body: JSON.stringify({
           model: API_CONFIG.GPT_MODEL,
@@ -33,8 +93,8 @@ class MedicalTermService {
               content: `Transcription: "${transcription}"`,
             },
           ],
-          temperature: 0.3,
-          max_tokens: 1000,
+          temperature: API_CONFIG.GPT_TEMPERATURE,
+          max_tokens: API_CONFIG.GPT_MAX_TOKENS,
           response_format: { type: 'json_object' },
         }),
       });
@@ -46,25 +106,25 @@ class MedicalTermService {
       }
 
       const result = await response.json();
-      const content = result.choices?.[0]?.message?.content;
+      const rawContent = result.choices?.[0]?.message?.content;
 
-      if (!content) {
+      if (typeof rawContent !== 'string' || rawContent.trim().length === 0) {
         return { terms: [] };
       }
 
-      // Remove markdown block if present
-      content = content.replace(/```json\n?/g, '').replace(/```/g, '').trim();
+      const parsed = parseMedicalTermResponse(rawContent);
+      if (!parsed) {
+        console.error('Unable to parse medical term response:', rawContent);
+        return null;
+      }
 
-      // Parse the JSON response
-      const parsed: MedicalTermDetectionResponse = JSON.parse(content);
-      
-      // Filter out terms we've already shown to avoid duplicates
       const newTerms = parsed.terms.filter(
-        (t) => !this.processedTerms.has(t.term.toLowerCase())
+        (term) => !this.processedTerms.has(term.term.toLowerCase())
       );
 
-      // Mark new terms as processed
-      newTerms.forEach((t) => this.processedTerms.add(t.term.toLowerCase()));
+      newTerms.forEach((term) =>
+        this.processedTerms.add(term.term.toLowerCase())
+      );
 
       return { terms: newTerms };
     } catch (error) {
@@ -74,27 +134,20 @@ class MedicalTermService {
   }
 
   /**
-   * Reset the processed terms cache
-   * Call this when starting a new session
+   * Reset the processed terms cache.
+   * Call this when starting a new session.
    */
   resetProcessedTerms(): void {
     this.processedTerms.clear();
   }
 
-  /**
-   * Check if a term has already been shown
-   */
   isTermProcessed(term: string): boolean {
     return this.processedTerms.has(term.toLowerCase());
   }
 
-  /**
-   * Get count of processed terms
-   */
   getProcessedCount(): number {
     return this.processedTerms.size;
   }
 }
 
-// Export singleton instance
 export const medicalTermService = new MedicalTermService();

@@ -1,38 +1,41 @@
 // API Configuration
-// IMPORTANT: Replace these with your actual API keys
-// For production, use environment variables or secure storage
+// Prefer EXPO_PUBLIC_OPENAI_API_KEY in local/.env files.
+// The placeholder keeps the app bootable until a real key is provided.
+
+const PLACEHOLDER_API_KEY = 'YOUR_OPENAI_API_KEY_HERE';
+
+function readOpenAiApiKey(): string {
+  const envKey = process.env.EXPO_PUBLIC_OPENAI_API_KEY?.trim();
+  return envKey && envKey.length > 0 ? envKey : PLACEHOLDER_API_KEY;
+}
 
 export const API_CONFIG = {
-  // OpenAI API key for Whisper and GPT
-  OPENAI_API_KEY: 'YOUR_OPENAI_API_KEY_HERE',
-  
-  // Whisper API endpoint
+  OPENAI_API_KEY: readOpenAiApiKey(),
+
   WHISPER_API_URL: 'https://api.openai.com/v1/audio/transcriptions',
-  
-  // GPT API endpoint for medical term detection
   GPT_API_URL: 'https://api.openai.com/v1/chat/completions',
-  
-  // Model configurations
+
   WHISPER_MODEL: 'whisper-1',
+  WHISPER_LANGUAGE: 'en',
   GPT_MODEL: 'gpt-4o',
+  GPT_TEMPERATURE: 0.3,
+  GPT_MAX_TOKENS: 1000,
 };
+
+export function isApiConfigured(): boolean {
+  return (
+    API_CONFIG.OPENAI_API_KEY !== PLACEHOLDER_API_KEY &&
+    API_CONFIG.OPENAI_API_KEY.length > 0
+  );
+}
 
 // Audio streaming configuration
 export const AUDIO_CONFIG = {
-  // Sample rate for audio recording (Hz)
   SAMPLE_RATE: 16000,
-  
-  // Number of audio channels (1 = mono)
   CHANNELS: 1,
-  
-  // Bits per sample
   BITS_PER_SAMPLE: 16,
-  
-  // Buffer size in milliseconds for streaming chunks
+  // Length of each recorded chunk sent for transcription
   BUFFER_DURATION_MS: 3000,
-  
-  // Minimum audio level to trigger processing (0-1)
-  SILENCE_THRESHOLD: 0.01,
 };
 
 // System prompt for medical term detection

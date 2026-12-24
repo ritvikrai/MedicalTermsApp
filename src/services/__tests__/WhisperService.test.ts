@@ -1,42 +1,48 @@
 import { whisperService } from '../WhisperService';
-import * as FileSystem from 'expo-file-system';
-import { API_CONFIG } from '../../config';
 
-// Mock FileSystem
+const mockExists = jest.fn();
+const mockDelete = jest.fn();
+
 jest.mock('expo-file-system', () => ({
-  getInfoAsync: jest.fn(),
-  deleteAsync: jest.fn(),
+  File: jest.fn().mockImplementation(() => ({
+    get exists() {
+      return mockExists();
+    },
+    delete: mockDelete,
+  })),
 }));
 
-// Mock global fetch
 global.fetch = jest.fn();
 
-// Mock FormData
 class MockFormData {
   append = jest.fn();
 }
-global.FormData = MockFormData as any;
+global.FormData = MockFormData as unknown as typeof FormData;
 
 describe('WhisperService', () => {
   const mockAudioUri = 'file://test-audio.wav';
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockExists.mockReturnValue(true);
   });
 
-  it('should return null if audio file does not exist', async () => {
-    (FileSystem.getInfoAsync as jest.Mock).mockResolvedValueOnce({ exists: false });
+  it('returns null if the audio file does not exist', async () => {
+    mockExists.mockReturnValue(false);
 
     const result = await whisperService.transcribe(mockAudioUri);
-    
+
     expect(result).toBeNull();
-    expect(FileSystem.getInfoAsync).toHaveBeenCalledWith(mockAudioUri);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(mockDelete).not.toHaveBeenCalled();
+  });
+
+  it('returns null for an empty audio URI', async () => {
+    await expect(whisperService.transcribe('')).resolves.toBeNull();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it('should successfully transcribe audio', async () => {
-    (FileSystem.getInfoAsync as jest.Mock).mockResolvedValueOnce({ exists: true });
-    
+  it('successfully transcribes audio and deletes the temp file', async () => {
     (global.fetch as jest.Mock).mockResolvedValueOnce({
       ok: true,
       json: async () => ({ text: 'This is a test transcription.' }),
@@ -46,12 +52,10 @@ describe('WhisperService', () => {
 
     expect(result).toBe('This is a test transcription.');
     expect(global.fetch).toHaveBeenCalled();
-    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(mockAudioUri, { idempotent: true });
+    expect(mockDelete).toHaveBeenCalled();
   });
 
-  it('should return null on API error and still cleanup', async () => {
-    (FileSystem.getInfoAsync as jest.Mock).mockResolvedValueOnce({ exists: true });
-    
+  it('returns null on API error and still cleans up', async () => {
     (global.fetch as jest.Mock).mockResolvedValueOnce({
       ok: false,
       status: 500,
@@ -61,17 +65,25 @@ describe('WhisperService', () => {
     const result = await whisperService.transcribe(mockAudioUri);
 
     expect(result).toBeNull();
-    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(mockAudioUri, { idempotent: true });
+    expect(mockDelete).toHaveBeenCalled();
   });
 
-  it('should return null on network error and still cleanup', async () => {
-    (FileSystem.getInfoAsync as jest.Mock).mockResolvedValueOnce({ exists: true });
-    
+  it('returns null on network error and still cleans up', async () => {
     (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('Network error'));
 
     const result = await whisperService.transcribe(mockAudioUri);
 
     expect(result).toBeNull();
-    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(mockAudioUri, { idempotent: true });
+    expect(mockDelete).toHaveBeenCalled();
+  });
+
+  it('returns null when the transcription text is empty', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ text: '   ' }),
+    });
+
+    await expect(whisperService.transcribe(mockAudioUri)).resolves.toBeNull();
+    expect(mockDelete).toHaveBeenCalled();
   });
 });

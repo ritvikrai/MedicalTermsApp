@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -23,11 +23,10 @@ export const PopupCard: React.FC<PopupCardProps> = ({
   onDismiss,
   index,
 }) => {
-  const slideAnim = useRef(new Animated.Value(SCREEN_WIDTH)).current;
-  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const [slideAnim] = useState(() => new Animated.Value(SCREEN_WIDTH));
+  const [fadeAnim] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
-    // Slide in animation
     Animated.parallel([
       Animated.spring(slideAnim, {
         toValue: 0,
@@ -41,10 +40,9 @@ export const PopupCard: React.FC<PopupCardProps> = ({
         useNativeDriver: true,
       }),
     ]).start();
-  }, []);
+  }, [fadeAnim, slideAnim]);
 
-  const handleDismiss = () => {
-    // Slide out animation
+  const handleDismiss = useCallback(() => {
     Animated.parallel([
       Animated.timing(slideAnim, {
         toValue: -SCREEN_WIDTH,
@@ -59,16 +57,15 @@ export const PopupCard: React.FC<PopupCardProps> = ({
     ]).start(() => {
       onDismiss(term.id);
     });
-  };
+  }, [fadeAnim, onDismiss, slideAnim, term.id]);
 
-  // Auto-dismiss after 10 seconds
   useEffect(() => {
     const timer = setTimeout(() => {
       handleDismiss();
     }, 10000);
 
     return () => clearTimeout(timer);
-  }, []);
+  }, [handleDismiss]);
 
   return (
     <Animated.View

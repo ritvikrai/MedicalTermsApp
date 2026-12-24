@@ -1,8 +1,57 @@
-import { medicalTermService } from '../MedicalTermService';
-import { API_CONFIG } from '../../config';
+import {
+  medicalTermService,
+  parseMedicalTermResponse,
+  stripMarkdownFences,
+} from '../MedicalTermService';
 
-// Mock global fetch
 global.fetch = jest.fn();
+
+function mockGptResponse(content: string, ok = true): void {
+  (global.fetch as jest.Mock).mockResolvedValueOnce({
+    ok,
+    status: ok ? 200 : 500,
+    text: async () => 'Internal Server Error',
+    json: async () => ({
+      choices: [{ message: { content } }],
+    }),
+  });
+}
+
+describe('parseMedicalTermResponse', () => {
+  it('strips markdown fences before parsing', () => {
+    const content =
+      '```json\n{"terms":[{"term":"Tachycardia","explanation":"Fast heart rate"}]}\n```';
+
+    expect(stripMarkdownFences(content)).toBe(
+      '{"terms":[{"term":"Tachycardia","explanation":"Fast heart rate"}]}'
+    );
+    expect(parseMedicalTermResponse(content)?.terms[0].term).toBe('Tachycardia');
+  });
+
+  it('returns null for invalid JSON', () => {
+    expect(parseMedicalTermResponse('not-json')).toBeNull();
+  });
+
+  it('returns null when terms is missing', () => {
+    expect(parseMedicalTermResponse('{"ok":true}')).toBeNull();
+  });
+
+  it('drops malformed term entries', () => {
+    const parsed = parseMedicalTermResponse(
+      JSON.stringify({
+        terms: [
+          { term: 'Hypertension', explanation: 'High blood pressure' },
+          { term: '', explanation: 'missing name' },
+          { term: 'Asthma' },
+        ],
+      })
+    );
+
+    expect(parsed?.terms).toEqual([
+      { term: 'Hypertension', explanation: 'High blood pressure' },
+    ]);
+  });
+});
 
 describe('MedicalTermService', () => {
   beforeEach(() => {
@@ -10,81 +59,100 @@ describe('MedicalTermService', () => {
     medicalTermService.resetProcessedTerms();
   });
 
-  it('should return empty array for empty transcription', async () => {
-    const result = await medicalTermService.detectMedicalTerms('');
-    expect(result).toEqual({ terms: [] });
+  it('returns an empty list for empty or whitespace transcription', async () => {
+    await expect(medicalTermService.detectMedicalTerms('')).resolves.toEqual({
+      terms: [],
+    });
+    await expect(medicalTermService.detectMedicalTerms('   ')).resolves.toEqual({
+      terms: [],
+    });
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it('should parse valid JSON response', async () => {
-    const mockResponse = {
-      choices: [
-        {
-          message: {
-            content: JSON.stringify({
-              terms: [
-                { term: 'Hypertension', explanation: 'High blood pressure' }
-              ]
-            })
-          }
-        }
-      ]
-    };
+  it('parses a valid JSON response', async () => {
+    mockGptResponse(
+      JSON.stringify({
+        terms: [{ term: 'Hypertension', explanation: 'High blood pressure' }],
+      })
+    );
 
-    (global.fetch as jest.Mock).mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockResponse,
-    });
+    const result = await medicalTermService.detectMedicalTerms(
+      'Patient has hypertension.'
+    );
 
-    const result = await medicalTermService.detectMedicalTerms('Patient has hypertension.');
-    expect(result?.terms.length).toBe(1);
-    expect(result?.terms[0].term).toBe('Hypertension');
+    expect(result?.terms).toEqual([
+      { term: 'Hypertension', explanation: 'High blood pressure' },
+    ]);
   });
 
-  it('should clean markdown from GPT response before parsing', async () => {
-    const mockResponse = {
-      choices: [
-        {
-          message: {
-            content: '```json\n{"terms": [{"term": "Tachycardia", "explanation": "Fast heart rate"}]}\n```'
-          }
-        }
-      ]
-    };
+  it('cleans markdown from a GPT response before parsing', async () => {
+    mockGptResponse(
+      '```json\n{"terms": [{"term": "Tachycardia", "explanation": "Fast heart rate"}]}\n```'
+    );
 
-    (global.fetch as jest.Mock).mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockResponse,
-    });
+    const result = await medicalTermService.detectMedicalTerms(
+      'Patient has tachycardia.'
+    );
 
-    const result = await medicalTermService.detectMedicalTerms('Patient has tachycardia.');
-    expect(result?.terms.length).toBe(1);
     expect(result?.terms[0].term).toBe('Tachycardia');
   });
 
-  it('should filter out duplicate terms', async () => {
-    const mockResponse = {
-      choices: [
-        {
-          message: {
-            content: JSON.stringify({
-              terms: [
-                { term: 'Hypertension', explanation: 'High blood pressure' }
-              ]
-            })
-          }
-        }
-      ]
-    };
+  it('filters duplicate terms case-insensitively', async () => {
+    const payload = JSON.stringify({
+      terms: [{ term: 'Hypertension', explanation: 'High blood pressure' }],
+    });
+    mockGptResponse(payload);
+    mockGptResponse(
+      JSON.stringify({
+        terms: [{ term: 'hypertension', explanation: 'High blood pressure' }],
+      })
+    );
 
-    (global.fetch as jest.Mock).mockResolvedValue({
+    const first = await medicalTermService.detectMedicalTerms(
+      'Patient has hypertension.'
+    );
+    const second = await medicalTermService.detectMedicalTerms(
+      'Patient still has hypertension.'
+    );
+
+    expect(first?.terms).toHaveLength(1);
+    expect(second?.terms).toHaveLength(0);
+    expect(medicalTermService.isTermProcessed('HYPERTENSION')).toBe(true);
+    expect(medicalTermService.getProcessedCount()).toBe(1);
+  });
+
+  it('returns null on API error', async () => {
+    mockGptResponse('{}', false);
+
+    await expect(
+      medicalTermService.detectMedicalTerms('Patient has hypertension.')
+    ).resolves.toBeNull();
+  });
+
+  it('returns null on network error', async () => {
+    (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('Network error'));
+
+    await expect(
+      medicalTermService.detectMedicalTerms('Patient has hypertension.')
+    ).resolves.toBeNull();
+  });
+
+  it('returns an empty list when GPT content is missing', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
       ok: true,
-      json: async () => mockResponse,
+      json: async () => ({ choices: [{ message: {} }] }),
     });
 
-    const result1 = await medicalTermService.detectMedicalTerms('Patient has hypertension.');
-    expect(result1?.terms.length).toBe(1);
-    
-    const result2 = await medicalTermService.detectMedicalTerms('Patient still has hypertension.');
-    expect(result2?.terms.length).toBe(0); // Should be filtered out
+    await expect(
+      medicalTermService.detectMedicalTerms('Patient has hypertension.')
+    ).resolves.toEqual({ terms: [] });
+  });
+
+  it('returns null when GPT content cannot be parsed', async () => {
+    mockGptResponse('definitely not json');
+
+    await expect(
+      medicalTermService.detectMedicalTerms('Patient has hypertension.')
+    ).resolves.toBeNull();
   });
 });
