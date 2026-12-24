@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
   View,
   StyleSheet,
@@ -14,7 +14,11 @@ import {
   whisperService,
   medicalTermService,
 } from '../services';
+import { isApiConfigured } from '../config';
 import { MedicalTerm } from '../types';
+
+const API_KEY_ALERT =
+  'Set EXPO_PUBLIC_OPENAI_API_KEY or add your OpenAI API key in src/config/index.ts.';
 
 export const MainScreen: React.FC = () => {
   const [isStreaming, setIsStreaming] = useState(false);
@@ -22,63 +26,63 @@ export const MainScreen: React.FC = () => {
   const [medicalTerms, setMedicalTerms] = useState<MedicalTerm[]>([]);
   const [transcriptPreview, setTranscriptPreview] = useState('');
   const [termsCount, setTermsCount] = useState(0);
+  const processingQueue = useRef(Promise.resolve());
+  const pendingChunks = useRef(0);
 
-  // Check API configuration on mount
   useEffect(() => {
-    if (!whisperService.isConfigured()) {
-      Alert.alert(
-        'API Key Required',
-        'Please add your OpenAI API key in src/config/index.ts to use this app.',
-        [{ text: 'OK' }]
-      );
+    if (!isApiConfigured()) {
+      Alert.alert('API Key Required', API_KEY_ALERT, [{ text: 'OK' }]);
     }
   }, []);
 
-  // Handle incoming audio chunks
-  const handleAudioChunk = useCallback(async (audioUri: string) => {
-    setIsProcessing(true);
-
+  const processAudioChunk = useCallback(async (audioUri: string) => {
     try {
-      // Step 1: Transcribe audio using Whisper
-      // Note: Audio file is automatically deleted after transcription
+      // Audio file is deleted after transcription.
       const transcription = await whisperService.transcribe(audioUri);
 
       if (transcription && transcription.trim().length > 0) {
-        // Update transcript preview
         setTranscriptPreview(transcription);
 
-        // Step 2: Detect medical terms in transcription
         const result = await medicalTermService.detectMedicalTerms(transcription);
 
         if (result && result.terms.length > 0) {
-          // Create MedicalTerm objects with unique IDs
-          const newTerms: MedicalTerm[] = result.terms.map((t) => ({
-            id: `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-            term: t.term,
-            explanation: t.explanation,
+          const newTerms: MedicalTerm[] = result.terms.map((term) => ({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
+            term: term.term,
+            explanation: term.explanation,
             timestamp: Date.now(),
           }));
 
-          // Add new terms to state
           setMedicalTerms((prev) => [...prev, ...newTerms]);
           setTermsCount((prev) => prev + newTerms.length);
         }
       }
     } catch (error) {
       console.error('Error processing audio chunk:', error);
-    } finally {
-      setIsProcessing(false);
     }
   }, []);
 
-  // Start streaming
+  // Queue chunks so overlapping recordings cannot race UI or term-cache updates.
+  const handleAudioChunk = useCallback(
+    (audioUri: string) => {
+      pendingChunks.current += 1;
+      setIsProcessing(true);
+
+      processingQueue.current = processingQueue.current
+        .then(() => processAudioChunk(audioUri))
+        .finally(() => {
+          pendingChunks.current -= 1;
+          if (pendingChunks.current === 0) {
+            setIsProcessing(false);
+          }
+        });
+    },
+    [processAudioChunk]
+  );
+
   const handleStartStreaming = useCallback(async () => {
-    if (!whisperService.isConfigured()) {
-      Alert.alert(
-        'API Key Required',
-        'Please add your OpenAI API key in src/config/index.ts before starting.',
-        [{ text: 'OK' }]
-      );
+    if (!isApiConfigured()) {
+      Alert.alert('API Key Required', API_KEY_ALERT, [{ text: 'OK' }]);
       return;
     }
 
@@ -105,7 +109,6 @@ export const MainScreen: React.FC = () => {
   const handleStopStreaming = useCallback(async () => {
     await audioStreamService.stopStreaming();
     setIsStreaming(false);
-    setIsProcessing(false);
   }, []);
 
   // Dismiss a popup card

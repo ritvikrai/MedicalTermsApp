@@ -1,50 +1,49 @@
-import * as FileSystem from 'expo-file-system';
-import { API_CONFIG } from '../config';
+import { File } from 'expo-file-system';
+import { API_CONFIG, isApiConfigured } from '../config';
 import { WhisperResponse } from '../types';
 
 class WhisperService {
   /**
-   * Transcribe audio using OpenAI Whisper API
-   * Audio file is deleted after transcription (not saved)
+   * Transcribe audio using OpenAI Whisper API.
+   * The temporary audio file is deleted after the attempt, whether it succeeds or fails.
    */
   async transcribe(audioUri: string): Promise<string | null> {
+    if (!audioUri) {
+      return null;
+    }
+
+    let audioFile: File;
     try {
-      // Read the audio file
-      const fileInfo = await FileSystem.getInfoAsync(audioUri);
-      if (!fileInfo.exists) {
+      audioFile = new File(audioUri);
+    } catch (error) {
+      console.error('Invalid audio file URI:', audioUri, error);
+      return null;
+    }
+
+    try {
+      if (!audioFile.exists) {
         console.error('Audio file does not exist:', audioUri);
         return null;
       }
 
-      // Create form data for the API request
       const formData = new FormData();
-      
-      // Append the audio file
       formData.append('file', {
         uri: audioUri,
         type: 'audio/wav',
         name: 'audio.wav',
-      } as any);
-      
+      } as unknown as Blob);
+
       formData.append('model', API_CONFIG.WHISPER_MODEL);
-      formData.append('language', 'en');
+      formData.append('language', API_CONFIG.WHISPER_LANGUAGE);
       formData.append('response_format', 'json');
 
-      // Make the API request
       const response = await fetch(API_CONFIG.WHISPER_API_URL, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${API_CONFIG.OPENAI_API_KEY}`,
+          Authorization: `Bearer ${API_CONFIG.OPENAI_API_KEY}`,
         },
         body: formData,
       });
-
-      // Clean up: Delete the temporary audio file (NO SAVING)
-      try {
-        await FileSystem.deleteAsync(audioUri, { idempotent: true });
-      } catch (deleteError) {
-        console.warn('Could not delete temp audio file:', deleteError);
-      }
 
       if (!response.ok) {
         const errorText = await response.text();
@@ -53,31 +52,29 @@ class WhisperService {
       }
 
       const result: WhisperResponse = await response.json();
-      return result.text || null;
+      const text = result.text?.trim();
+      return text ? text : null;
     } catch (error) {
       console.error('Error transcribing audio:', error);
-      
-      // Still try to clean up the file on error
-      try {
-        await FileSystem.deleteAsync(audioUri, { idempotent: true });
-      } catch (deleteError) {
-        // Ignore cleanup errors
-      }
-      
       return null;
+    } finally {
+      this.deleteTempAudioFile(audioFile);
     }
   }
 
-  /**
-   * Check if the API is configured
-   */
   isConfigured(): boolean {
-    return (
-      API_CONFIG.OPENAI_API_KEY !== 'YOUR_OPENAI_API_KEY_HERE' &&
-      API_CONFIG.OPENAI_API_KEY.length > 0
-    );
+    return isApiConfigured();
+  }
+
+  private deleteTempAudioFile(audioFile: File): void {
+    try {
+      if (audioFile.exists) {
+        audioFile.delete();
+      }
+    } catch (deleteError) {
+      console.warn('Could not delete temp audio file:', deleteError);
+    }
   }
 }
 
-// Export singleton instance
 export const whisperService = new WhisperService();

@@ -51,7 +51,7 @@ export const StreamingControls: React.FC<StreamingControlsProps> = ({
         <View style={styles.transcriptContainer}>
           <Text style={styles.transcriptLabel}>Latest transcript:</Text>
           <Text style={styles.transcriptText} numberOfLines={2}>
-            "{transcriptPreview}"
+            {`"${transcriptPreview}"`}
           </Text>
         </View>
       )}

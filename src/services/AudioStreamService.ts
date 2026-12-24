@@ -6,12 +6,10 @@ type AudioCallback = (audioUri: string) => void;
 class AudioStreamService {
   private recording: Audio.Recording | null = null;
   private isStreaming: boolean = false;
+  private isRotating: boolean = false;
   private streamInterval: ReturnType<typeof setInterval> | null = null;
   private onAudioChunk: AudioCallback | null = null;
 
-  /**
-   * Request microphone permissions
-   */
   async requestPermissions(): Promise<boolean> {
     try {
       const { status } = await Audio.requestPermissionsAsync();
@@ -22,9 +20,6 @@ class AudioStreamService {
     }
   }
 
-  /**
-   * Configure audio mode for recording
-   */
   private async configureAudioMode(): Promise<void> {
     await Audio.setAudioModeAsync({
       allowsRecordingIOS: true,
@@ -35,11 +30,15 @@ class AudioStreamService {
   }
 
   /**
-   * Start streaming audio from microphone
-   * Audio is NOT saved - only temporarily buffered for processing
+   * Start streaming audio from the microphone.
+   * Audio is buffered in short chunks and is not saved after processing.
    */
   async startStreaming(onChunk: AudioCallback): Promise<boolean> {
     try {
+      if (this.isStreaming) {
+        await this.stopStreaming();
+      }
+
       const hasPermission = await this.requestPermissions();
       if (!hasPermission) {
         console.error('Microphone permission denied');
@@ -50,28 +49,28 @@ class AudioStreamService {
       this.onAudioChunk = onChunk;
       this.isStreaming = true;
 
-      // Start the streaming loop
-      await this.startRecordingChunk();
-      this.startChunkInterval();
+      const started = await this.startRecordingChunk();
+      if (!started) {
+        await this.stopStreaming();
+        return false;
+      }
 
+      this.startChunkInterval();
       return true;
     } catch (error) {
       console.error('Error starting audio stream:', error);
+      await this.stopStreaming();
       return false;
     }
   }
 
-  /**
-   * Start recording a single chunk
-   */
-  private async startRecordingChunk(): Promise<void> {
+  private async startRecordingChunk(): Promise<boolean> {
     try {
-      // Clean up any existing recording
       if (this.recording) {
         try {
           await this.recording.stopAndUnloadAsync();
-        } catch (e) {
-          // Ignore cleanup errors
+        } catch {
+          // Ignore cleanup errors from a previous chunk.
         }
         this.recording = null;
       }
@@ -105,56 +104,61 @@ class AudioStreamService {
       this.recording = new Audio.Recording();
       await this.recording.prepareToRecordAsync(recordingOptions);
       await this.recording.startAsync();
+      return true;
     } catch (error) {
       console.error('Error starting recording chunk:', error);
+      this.recording = null;
+      return false;
     }
   }
 
   /**
-   * Process the current chunk and start a new one
+   * Finish the current chunk, start the next one, then hand the finished URI
+   * to the callback. Overlapping rotations are skipped so two recorders never run.
    */
   private async processAndRotateChunk(): Promise<void> {
-    if (!this.isStreaming || !this.recording) return;
+    if (!this.isStreaming || !this.recording || this.isRotating) {
+      return;
+    }
+
+    this.isRotating = true;
 
     try {
       const currentRecording = this.recording;
-      
-      // Stop current recording
+
       await currentRecording.stopAndUnloadAsync();
       const uri = currentRecording.getURI();
-
-      // Start new recording immediately (no gap in audio capture)
       this.recording = null;
+
+      // Streaming may have been stopped while the chunk was unloading.
+      if (!this.isStreaming) {
+        return;
+      }
+
       await this.startRecordingChunk();
 
-      // Process the chunk (audio is NOT saved, just sent to callback)
       if (uri && this.onAudioChunk) {
         this.onAudioChunk(uri);
-        // Note: The caller should delete the temp file after processing
       }
     } catch (error) {
       console.error('Error processing chunk:', error);
-      // Try to recover by starting a new recording
       if (this.isStreaming) {
         await this.startRecordingChunk();
       }
+    } finally {
+      this.isRotating = false;
     }
   }
 
-  /**
-   * Start the interval for chunk rotation
-   */
   private startChunkInterval(): void {
     this.streamInterval = setInterval(
-      () => this.processAndRotateChunk(),
+      () => {
+        void this.processAndRotateChunk();
+      },
       AUDIO_CONFIG.BUFFER_DURATION_MS
     );
   }
 
-  /**
-   * Stop streaming and clean up
-   * No audio data is persisted
-   */
   async stopStreaming(): Promise<void> {
     this.isStreaming = false;
     this.onAudioChunk = null;
@@ -167,25 +171,20 @@ class AudioStreamService {
     if (this.recording) {
       try {
         await this.recording.stopAndUnloadAsync();
-      } catch (e) {
-        // Ignore cleanup errors
+      } catch {
+        // Ignore cleanup errors.
       }
       this.recording = null;
     }
 
-    // Reset audio mode
     await Audio.setAudioModeAsync({
       allowsRecordingIOS: false,
     });
   }
 
-  /**
-   * Check if currently streaming
-   */
   getIsStreaming(): boolean {
     return this.isStreaming;
   }
 }
 
-// Export singleton instance
 export const audioStreamService = new AudioStreamService();
